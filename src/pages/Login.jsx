@@ -52,8 +52,12 @@ export default function Login() {
     setLoading(true);
     setError('');
 
+    const rawBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+    const apiBase = rawBase.endsWith('/api') ? rawBase.slice(0, -4) : rawBase;
+    const endpoint = `${apiBase}/api/login`;
+
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/login`, {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -72,7 +76,7 @@ export default function Login() {
         setError(result.message || 'Akun tidak ditemukan atau kata sandi salah.');
       }
     } catch (err) {
-      setError('Gagal terhubung ke server backend. Pastikan "node server.js" sudah dijalankan.');
+      setError(`Gagal terhubung ke server backend (${endpoint}).`);
     } finally {
       setLoading(false);
     }
