@@ -273,7 +273,6 @@ app.post('/api/absensi', async (req, res) => {
         );
       }
 
-      // Terbitkan kabar kehadiran otomatis untuk Wali Santri
       const [santriInfo] = await db.query(
         `SELECT s.nama_santri, s.id_kelas, k.nama_kelas, u.nama_ustadz
          FROM santri s
@@ -333,7 +332,8 @@ app.get('/api/wali/:id_wali', async (req, res) => {
       return res.status(404).json({ status: 'error', message: 'Data wali tidak ditemukan.' });
     }
 
-    const [santriRows] = await db.query(`
+    const [santriRows] = await db.query(
+      `
       SELECT s.*, k.nama_kelas,
              COALESCE(
                u.nama_ustadz,
@@ -343,7 +343,9 @@ app.get('/api/wali/:id_wali', async (req, res) => {
       LEFT JOIN kelas k ON s.id_kelas = k.id_kelas 
       LEFT JOIN ustadz u ON k.id_ustadz = u.id_ustadz
       WHERE s.id_wali = ?
-    `, [id_wali]);
+    `,
+      [id_wali]
+    );
 
     if (santriRows.length === 0) {
       return res.json({
@@ -920,7 +922,8 @@ app.post('/api/nilai', async (req, res) => {
         );
       } else {
         await db.query(
-          `INSERT INTO nilai (id_santri, id_ujian, mata_pelajaran, kategori, nilai_tugas, nilai_ujian, nilai_akhir, keterangan, tanggal)
+          `INSERT INTO nilai 
+           (id_santri, id_ujian, mata_pelajaran, kategori, nilai_tugas, nilai_ujian, nilai_akhir, keterangan, tanggal) 
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             item.id_santri,
@@ -937,62 +940,19 @@ app.post('/api/nilai', async (req, res) => {
       }
 
       jumlahDiterbitkan += 1;
-
-      // Terbitkan kabar nilai untuk Wali Santri
-      const [santriRows] = await db.query(
-        'SELECT nama_santri, id_kelas FROM santri WHERE id_santri = ? LIMIT 1',
-        [item.id_santri]
-      );
-      if (santriRows.length > 0) {
-        const s = santriRows[0];
-        const judulKabar = `Laporan Nilai (${labelKategori}) · ${s.nama_santri}`;
-        const isiKabar = `Ananda ${s.nama_santri} memperoleh nilai ${skor} pada ${judulMapel} (${labelKategori}).`;
-        await db.query(
-          "INSERT INTO kabar (judul, isi, tanggal_publikasi, status, id_kelas, id_santri, nama_ustadz) VALUES (?, ?, NOW(), 'terbit', ?, ?, ?)",
-          [judulKabar, isiKabar, s.id_kelas || null, item.id_santri, nama_ustadz || null]
-        );
-      }
     }
 
     res.json({
       status: 'success',
-      message: `Berhasil menyimpan ${jumlahDiterbitkan} nilai santri.`,
+      message: `Nilai berhasil disimpan (${jumlahDiterbitkan} data diperbarui).`,
+      nama_ustadz: nama_ustadz || null,
     });
   } catch (err) {
     res.status(500).json({ status: 'error', message: err.message });
   }
 });
 
-// 12. ENDPOINT KABAR / PENGUMUMAN (GET)
-app.get('/api/kabar', async (req, res) => {
-  try {
-    const [rows] = await db.query(
-      "SELECT * FROM kabar WHERE status = 'terbit' ORDER BY tanggal_publikasi DESC, id_kabar DESC LIMIT 50"
-    );
-    res.json({ status: 'success', data: rows });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-// 13. ENDPOINT JADWAL (GET)
-app.get('/api/jadwal', async (req, res) => {
-  try {
-    const [rows] = await db.query(`
-      SELECT j.*, k.nama_kelas, u.nama_ustadz
-      FROM jadwal j
-      LEFT JOIN kelas k ON j.id_kelas = k.id_kelas
-      LEFT JOIN ustadz u ON k.id_ustadz = u.id_ustadz
-      ORDER BY j.id_jadwal ASC
-    `);
-    res.json({ status: 'success', data: rows });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-const PORT = Number(process.env.PORT || 3000);
-
+const PORT = process.env.PORT || 3000;
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`Server berjalan di http://localhost:${PORT}`);
