@@ -45,43 +45,45 @@ function formatLocalMonth(dateObj = new Date()) {
   return `${y}-${m}`;
 }
 
-// Migrasi otomatis ringan (aman jika gagal di lingkungan produksi/cloud)
-(async () => {
-  try {
-    const [cols] = await db.query("SHOW COLUMNS FROM absensi LIKE 'id_jadwal'");
-    if (cols.length === 0) {
-      await db.query('ALTER TABLE absensi ADD COLUMN id_jadwal INT NULL AFTER id_santri');
-      console.log('Kolom id_jadwal berhasil ditambahkan ke tabel absensi.');
-    }
+// Migrasi otomatis ringan (hanya dijalankan saat pengembangan lokal agar cold start Vercel cepat)
+if (!process.env.VERCEL) {
+  (async () => {
+    try {
+      const [cols] = await db.query("SHOW COLUMNS FROM absensi LIKE 'id_jadwal'");
+      if (cols.length === 0) {
+        await db.query('ALTER TABLE absensi ADD COLUMN id_jadwal INT NULL AFTER id_santri');
+        console.log('Kolom id_jadwal berhasil ditambahkan ke tabel absensi.');
+      }
 
-    const [kabarCols] = await db.query('SHOW COLUMNS FROM kabar');
-    const colNames = kabarCols.map((c) => c.Field);
-    if (!colNames.includes('id_kelas')) {
-      await db.query('ALTER TABLE kabar ADD COLUMN id_kelas INT NULL AFTER status');
-    }
-    if (!colNames.includes('id_jadwal')) {
-      await db.query('ALTER TABLE kabar ADD COLUMN id_jadwal INT NULL AFTER id_kelas');
-      console.log('Kolom id_jadwal berhasil ditambahkan ke tabel kabar.');
-    }
-    if (!colNames.includes('id_santri')) {
-      await db.query('ALTER TABLE kabar ADD COLUMN id_santri INT NULL AFTER id_jadwal');
-    }
-    if (!colNames.includes('nama_ustadz')) {
-      await db.query('ALTER TABLE kabar ADD COLUMN nama_ustadz VARCHAR(100) NULL AFTER id_santri');
-    }
+      const [kabarCols] = await db.query('SHOW COLUMNS FROM kabar');
+      const colNames = kabarCols.map((c) => c.Field);
+      if (!colNames.includes('id_kelas')) {
+        await db.query('ALTER TABLE kabar ADD COLUMN id_kelas INT NULL AFTER status');
+      }
+      if (!colNames.includes('id_jadwal')) {
+        await db.query('ALTER TABLE kabar ADD COLUMN id_jadwal INT NULL AFTER id_kelas');
+        console.log('Kolom id_jadwal berhasil ditambahkan ke tabel kabar.');
+      }
+      if (!colNames.includes('id_santri')) {
+        await db.query('ALTER TABLE kabar ADD COLUMN id_santri INT NULL AFTER id_jadwal');
+      }
+      if (!colNames.includes('nama_ustadz')) {
+        await db.query('ALTER TABLE kabar ADD COLUMN nama_ustadz VARCHAR(100) NULL AFTER id_santri');
+      }
 
-    const [nilaiCols] = await db.query('SHOW COLUMNS FROM nilai');
-    const nilaiColNames = nilaiCols.map((c) => c.Field);
-    if (!nilaiColNames.includes('id_ujian')) {
-      await db.query('ALTER TABLE nilai ADD COLUMN id_ujian INT NULL AFTER id_santri');
+      const [nilaiCols] = await db.query('SHOW COLUMNS FROM nilai');
+      const nilaiColNames = nilaiCols.map((c) => c.Field);
+      if (!nilaiColNames.includes('id_ujian')) {
+        await db.query('ALTER TABLE nilai ADD COLUMN id_ujian INT NULL AFTER id_santri');
+      }
+      if (!nilaiColNames.includes('kategori')) {
+        await db.query('ALTER TABLE nilai ADD COLUMN kategori VARCHAR(20) NULL AFTER mata_pelajaran');
+      }
+    } catch (err) {
+      console.error('Info migrasi kolom:', err.message);
     }
-    if (!nilaiColNames.includes('kategori')) {
-      await db.query('ALTER TABLE nilai ADD COLUMN kategori VARCHAR(20) NULL AFTER mata_pelajaran');
-    }
-  } catch (err) {
-    console.error('Info migrasi kolom:', err.message);
-  }
-})();
+  })();
+}
 
 // 1. ENDPOINT LOGIN (Wali Santri, Ustadz, Admin)
 app.post('/api/login', async (req, res) => {
@@ -266,7 +268,7 @@ app.post('/api/absensi', async (req, res) => {
         );
       } else {
         await db.query(
-          'INSERT INTO absensi (id_santri, id_jadwal, tanggal, status, keterangan) VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO absensi (id_santri, id_jadwal, tanggal, jam_absen, status, keterangan) VALUES (?, ?, ?, CURTIME(), ?, ?)',
           [item.id_santri, jadwalIdVal, tanggal, item.status, item.keterangan || '-']
         );
       }
@@ -392,7 +394,9 @@ app.get('/api/admin/dashboard', async (req, res) => {
     const izinSakitHariIni = absensiHariIni.filter(
       (r) => r.status === 'izin' || r.status === 'sakit'
     ).length;
-    const alpaHariIni = absensiHariIni.filter((r) => r.status === 'alpha').length;
+    const alpaHariIni = absensiHariIni.filter(
+      (r) => r.status === 'alpha' || r.status === 'alpa'
+    ).length;
 
     const [daftarKelas] = await db.query(
       `SELECT j.id_jadwal,
@@ -400,18 +404,14 @@ app.get('/api/admin/dashboard', async (req, res) => {
               k.nama_kelas,
               j.jam_mulai,
               j.jam_selesai,
-              COALESCE(up.nama_ustadz, u.nama_ustadz, 'Belum ditentukan') AS nama_ustadz,
+              COALESCE(u.nama_ustadz, 'Belum ditentukan') AS nama_ustadz,
               (SELECT COUNT(*) FROM santri s WHERE s.id_kelas = k.id_kelas) AS jumlah_santri
        FROM jadwal j
        JOIN kelas k ON j.id_kelas = k.id_kelas
-       LEFT JOIN ustadz u ON j.id_ustadz = u.id_ustadz
-       LEFT JOIN jadwal_perubahan jp
-              ON jp.id_jadwal = j.id_jadwal 
-             AND jp.tanggal_asal = ?
-       LEFT JOIN ustadz up ON jp.id_ustadz_pengganti = up.id_ustadz
-       WHERE j.hari = ?
+       LEFT JOIN ustadz u ON k.id_ustadz = u.id_ustadz
+       WHERE LOWER(j.hari) = LOWER(?)
        ORDER BY j.jam_mulai ASC`,
-      [today, hariIni]
+      [hariIni]
     );
 
     const kelasTerjadwalSet = new Set(daftarKelas.map((k) => k.id_kelas));
@@ -913,14 +913,14 @@ app.post('/api/nilai', async (req, res) => {
             nilaiTugasVal,
             nilaiUjianVal,
             skor,
-            item.keterangan || labelKategori,
+            labelKategori,
             tanggal,
             existing[0].id_nilai,
           ]
         );
       } else {
         await db.query(
-          `INSERT INTO nilai (id_santri, id_ujian, mata_pelajaran, kategori, nilai_tugas, nilai_ujian, nilai_akhir, keterangan, tanggal) 
+          `INSERT INTO nilai (id_santri, id_ujian, mata_pelajaran, kategori, nilai_tugas, nilai_ujian, nilai_akhir, keterangan, tanggal)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             item.id_santri,
@@ -930,7 +930,7 @@ app.post('/api/nilai', async (req, res) => {
             nilaiTugasVal,
             nilaiUjianVal,
             skor,
-            item.keterangan || labelKategori,
+            labelKategori,
             tanggal,
           ]
         );
@@ -938,134 +938,52 @@ app.post('/api/nilai', async (req, res) => {
 
       jumlahDiterbitkan += 1;
 
-      const [santriInfo] = await db.query(
-        `SELECT s.nama_santri, s.id_kelas, k.nama_kelas, u.nama_ustadz
-         FROM santri s
-         LEFT JOIN kelas k ON s.id_kelas = k.id_kelas
-         LEFT JOIN ustadz u ON k.id_ustadz = u.id_ustadz
-         WHERE s.id_santri = ? LIMIT 1`,
+      // Terbitkan kabar nilai untuk Wali Santri
+      const [santriRows] = await db.query(
+        'SELECT nama_santri, id_kelas FROM santri WHERE id_santri = ? LIMIT 1',
         [item.id_santri]
       );
-
-      if (santriInfo.length > 0) {
-        const s = santriInfo[0];
-        const judulKabar = `Nilai ${labelKategori} · ${judulMapel} (${s.nama_santri})`;
-        const isiKabar = `Ustadz telah menerbitkan nilai ${labelKategori} "${judulMapel}" untuk ananda ${s.nama_santri} (Kelas ${s.nama_kelas || '-'}).\nNilai: ${skor}`;
-
+      if (santriRows.length > 0) {
+        const s = santriRows[0];
+        const judulKabar = `Laporan Nilai (${labelKategori}) · ${s.nama_santri}`;
+        const isiKabar = `Ananda ${s.nama_santri} memperoleh nilai ${skor} pada ${judulMapel} (${labelKategori}).`;
         await db.query(
           "INSERT INTO kabar (judul, isi, tanggal_publikasi, status, id_kelas, id_santri, nama_ustadz) VALUES (?, ?, NOW(), 'terbit', ?, ?, ?)",
-          [judulKabar, isiKabar, s.id_kelas || null, item.id_santri, nama_ustadz || s.nama_ustadz || null]
+          [judulKabar, isiKabar, s.id_kelas || null, item.id_santri, nama_ustadz || null]
         );
       }
     }
 
     res.json({
       status: 'success',
-      message:
-        jumlahDiterbitkan > 0
-          ? `Nilai ${labelKategori} berhasil disimpan & diterbitkan ke Wali!`
-          : 'Tidak ada perubahan nilai baru untuk diterbitkan.',
+      message: `Berhasil menyimpan ${jumlahDiterbitkan} nilai santri.`,
     });
   } catch (err) {
     res.status(500).json({ status: 'error', message: err.message });
   }
 });
 
-// 12. ENDPOINT TRANSKRIP NILAI WALI SANTRI (GET)
-app.get('/api/wali/:id_wali/nilai', async (req, res) => {
-  const { id_wali } = req.params;
+// 12. ENDPOINT KABAR / PENGUMUMAN (GET)
+app.get('/api/kabar', async (req, res) => {
   try {
-    const [santriRows] = await db.query(
-      `SELECT s.id_santri, s.nama_santri, k.nama_kelas 
-       FROM santri s 
-       LEFT JOIN kelas k ON s.id_kelas = k.id_kelas 
-       WHERE s.id_wali = ?`,
-      [id_wali]
+    const [rows] = await db.query(
+      "SELECT * FROM kabar WHERE status = 'terbit' ORDER BY tanggal_publikasi DESC, id_kabar DESC LIMIT 50"
     );
-
-    if (santriRows.length === 0) {
-      return res.json({ status: 'success', santriList: [], nilaiList: [] });
-    }
-
-    const santriIds = santriRows.map((s) => s.id_santri);
-    const [nilaiRows] = await db.query(
-      `SELECT n.*, u.judul_ujian, u.jenis_ujian
-       FROM nilai n
-       LEFT JOIN ujian u ON n.id_ujian = u.id_ujian
-       WHERE n.id_santri IN (?)
-       ORDER BY FIELD(COALESCE(n.kategori, u.jenis_ujian, 'latihan'), 'latihan', 'uts', 'uas'), n.tanggal DESC, n.id_nilai DESC`,
-      [santriIds]
-    );
-
-    res.json({
-      status: 'success',
-      santriList: santriRows,
-      nilaiList: nilaiRows,
-    });
+    res.json({ status: 'success', data: rows });
   } catch (err) {
     res.status(500).json({ status: 'error', message: err.message });
   }
 });
 
-// 13. ENDPOINT KELOLA JADWAL (TETAP + PERUBAHAN SEMENTARA 1X PERTEMUAN)
-async function cekBentrokJadwal({ id_kelas, id_ustadz, hari, jam_mulai, jam_selesai, exclude_id = null }) {
-  const params = [hari, jam_selesai, jam_mulai, Number(id_kelas), Number(id_ustadz)];
-  let excludeSql = '';
-  if (exclude_id) {
-    excludeSql = 'AND j.id_jadwal != ?';
-    params.push(Number(exclude_id));
-  }
-
-  const [bentrok] = await db.query(
-    `SELECT j.id_jadwal, k.nama_kelas, u.nama_ustadz,
-            TIME_FORMAT(j.jam_mulai, '%H.%i') AS jam_mulai,
-            TIME_FORMAT(j.jam_selesai, '%H.%i') AS jam_selesai
-     FROM jadwal j
-     LEFT JOIN kelas k ON j.id_kelas = k.id_kelas
-     LEFT JOIN ustadz u ON COALESCE(j.id_ustadz, k.id_ustadz) = u.id_ustadz
-     WHERE j.hari = ?
-       AND j.jam_mulai < ?
-       AND j.jam_selesai > ?
-       AND (j.id_kelas = ? OR COALESCE(j.id_ustadz, k.id_ustadz) = ?)
-       ${excludeSql}
-     LIMIT 1`,
-    params
-  );
-
-  return bentrok.length > 0 ? bentrok[0] : null;
-}
-
+// 13. ENDPOINT JADWAL (GET)
 app.get('/api/jadwal', async (req, res) => {
   try {
     const [rows] = await db.query(`
-      SELECT j.id_jadwal, j.id_kelas, j.hari, 
-             TIME_FORMAT(j.jam_mulai, '%H.%i') AS jam_mulai,
-             TIME_FORMAT(j.jam_selesai, '%H.%i') AS jam_selesai,
-             j.kegiatan, k.nama_kelas, k.keterangan,
-             COALESCE(j.id_ustadz, k.id_ustadz) AS id_ustadz,
-             u.nama_ustadz,
-             (SELECT COUNT(*) FROM santri s WHERE s.id_kelas = j.id_kelas) AS jumlah_santri,
-             jp.id_perubahan,
-             jp.jenis AS jenis_perubahan,
-             DATE_FORMAT(jp.tanggal_asal, '%Y-%m-%d') AS tanggal_asal,
-             jp.id_ustadz_pengganti,
-             up.nama_ustadz AS nama_ustadz_pengganti,
-             DATE_FORMAT(jp.tanggal_pengganti, '%Y-%m-%d') AS tanggal_pengganti,
-             TIME_FORMAT(jp.jam_mulai_pengganti, '%H.%i') AS jam_mulai_pengganti,
-             TIME_FORMAT(jp.jam_selesai_pengganti, '%H.%i') AS jam_selesai_pengganti
+      SELECT j.*, k.nama_kelas, u.nama_ustadz
       FROM jadwal j
       LEFT JOIN kelas k ON j.id_kelas = k.id_kelas
-      LEFT JOIN ustadz u ON COALESCE(j.id_ustadz, k.id_ustadz) = u.id_ustadz
-      LEFT JOIN jadwal_perubahan jp ON jp.id_perubahan = (
-        SELECT jp2.id_perubahan
-        FROM jadwal_perubahan jp2
-        WHERE jp2.id_jadwal = j.id_jadwal
-          AND COALESCE(jp2.tanggal_pengganti, jp2.tanggal_asal) >= CURDATE()
-        ORDER BY jp2.tanggal_asal ASC, jp2.id_perubahan DESC
-        LIMIT 1
-      )
-      LEFT JOIN ustadz up ON jp.id_ustadz_pengganti = up.id_ustadz
-      ORDER BY FIELD(j.hari, 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'), j.jam_mulai ASC, j.id_jadwal ASC
+      LEFT JOIN ustadz u ON k.id_ustadz = u.id_ustadz
+      ORDER BY j.id_jadwal ASC
     `);
     res.json({ status: 'success', data: rows });
   } catch (err) {
@@ -1073,761 +991,12 @@ app.get('/api/jadwal', async (req, res) => {
   }
 });
 
-app.get('/api/jadwal/:id_jadwal/progres', async (req, res) => {
-  const { id_jadwal } = req.params;
-  try {
-    const [jadwalRows] = await db.query(
-      `SELECT j.id_jadwal, j.id_kelas, k.nama_kelas, j.kegiatan,
-              COALESCE(j.id_ustadz, k.id_ustadz) AS id_ustadz,
-              u.nama_ustadz
-       FROM jadwal j
-       LEFT JOIN kelas k ON j.id_kelas = k.id_kelas
-       LEFT JOIN ustadz u ON COALESCE(j.id_ustadz, k.id_ustadz) = u.id_ustadz
-       WHERE j.id_jadwal = ?`,
-      [Number(id_jadwal)]
-    );
-
-    if (jadwalRows.length === 0) {
-      return res.status(404).json({ status: 'error', message: 'Jadwal tidak ditemukan.' });
-    }
-
-    const jadwal = jadwalRows[0];
-
-    const [rpsRows] = await db.query(
-      `SELECT * FROM rps WHERE id_kelas = ? ORDER BY pertemuan ASC`,
-      [Number(jadwal.id_kelas)]
-    );
-
-    const [kabarRows] = await db.query(
-      `SELECT judul, isi, tanggal_publikasi
-       FROM kabar
-       WHERE (id_jadwal = ? OR id_kelas = ? OR judul LIKE ?)
-         AND judul LIKE 'Laporan Pertemuan%'
-       ORDER BY id_kabar DESC`,
-      [Number(id_jadwal), Number(jadwal.id_kelas), `%${jadwal.nama_kelas}%`]
-    );
-
-    const selesaiNums = new Set(
-      kabarRows
-        .map((k) => {
-          const m = String(k.judul || '').match(/pertemuan\s+(\d+)/i);
-          return m ? Number(m[1]) : null;
-        })
-        .filter(Boolean)
-    );
-
-    const totalPertemuan = rpsRows.length > 0 ? rpsRows.length : 24;
-    const pertemuanBerikutnya = rpsRows.find((r) => !selesaiNums.has(Number(r.pertemuan)));
-    const pertemuanTerakhirSelesai = [...rpsRows]
-      .reverse()
-      .find((r) => selesaiNums.has(Number(r.pertemuan)));
-
-    const rpsAcuan = pertemuanBerikutnya || pertemuanTerakhirSelesai || null;
-    const nomorAcuan = rpsAcuan ? rpsAcuan.pertemuan : selesaiNums.size || 1;
-
-    const statusPertemuan = pertemuanBerikutnya
-      ? 'Siap Dilanjutkan'
-      : selesaiNums.size > 0
-      ? 'Selesai'
-      : 'Belum Dimulai';
-
-    const materiText = rpsAcuan
-      ? `Pertemuan ${rpsAcuan.pertemuan}: ${rpsAcuan.materi} (${rpsAcuan.metode || 'Tilawati'})`
-      : `${jadwal.nama_kelas} · ${jadwal.kegiatan || 'Pembelajaran Reguler'}`;
-
-    const catatanText =
-      kabarRows.length > 0
-        ? kabarRows[0].isi
-        : rpsAcuan?.tujuan || 'Belum ada catatan khusus dari pengajar sebelumnya';
-
-    res.json({
-      status: 'success',
-      data: {
-        pertemuan: `Ke-${nomorAcuan} dari ${totalPertemuan}`,
-        status_pertemuan: statusPertemuan,
-        materi: materiText,
-        catatan: catatanText,
-        status_catatan: kabarRows.length > 0 ? 'Catatan Terakhir' : 'Normal',
-      },
-    });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.post('/api/jadwal/:id_jadwal/sementara', async (req, res) => {
-  const { id_jadwal } = req.params;
-  const {
-    tanggal_asal,
-    jenis,
-    id_ustadz_pengganti,
-    tanggal_pengganti,
-    jam_mulai_pengganti,
-    jam_selesai_pengganti,
-  } = req.body;
-
-  try {
-    if (!tanggal_asal || !jenis) {
-      return res.status(400).json({ status: 'error', message: 'Tanggal pertemuan asal wajib diisi.' });
-    }
-
-    const [jadwalRows] = await db.query(
-      `SELECT j.*, COALESCE(j.id_ustadz, k.id_ustadz) AS id_ustadz_aktif
-       FROM jadwal j
-       LEFT JOIN kelas k ON j.id_kelas = k.id_kelas
-       WHERE j.id_jadwal = ?`,
-      [Number(id_jadwal)]
-    );
-
-    if (jadwalRows.length === 0) {
-      return res.status(404).json({ status: 'error', message: 'Jadwal tidak ditemukan.' });
-    }
-    const jadwalAsal = jadwalRows[0];
-
-    if (jenis === 'ganti_ustadz') {
-      if (!id_ustadz_pengganti) {
-        return res.status(400).json({ status: 'error', message: 'Pilih ustadz pengganti terlebih dahulu.' });
-      }
-
-      const bentrok = await cekBentrokJadwal({
-        id_kelas: 0,
-        id_ustadz: Number(id_ustadz_pengganti),
-        hari: jadwalAsal.hari,
-        jam_mulai: jadwalAsal.jam_mulai,
-        jam_selesai: jadwalAsal.jam_mulai,
-        exclude_id: Number(id_jadwal),
-      });
-
-      if (bentrok) {
-        return res.status(400).json({
-          status: 'error',
-          message: `Ustadz pengganti sudah memiliki jadwal pada hari ${jadwalAsal.hari} pukul ${bentrok.jam_mulai} - ${bentrok.jam_selesai}.`,
-        });
-      }
-
-      await db.query(
-        'DELETE FROM jadwal_perubahan WHERE id_jadwal = ? AND tanggal_asal = ?',
-        [Number(id_jadwal), tanggal_asal]
-      );
-
-      await db.query(
-        `INSERT INTO jadwal_perubahan (id_jadwal, tanggal_asal, jenis, id_ustadz_pengganti)
-         VALUES (?, ?, 'ganti_ustadz', ?)`,
-        [Number(id_jadwal), tanggal_asal, Number(id_ustadz_pengganti)]
-      );
-
-      const [ustRows] = await db.query('SELECT nama_ustadz FROM ustadz WHERE id_ustadz = ?', [
-        Number(id_ustadz_pengganti),
-      ]);
-      const namaPengganti = ustRows[0]?.nama_ustadz || 'Ustadz Pengganti';
-
-      return res.json({
-        status: 'success',
-        message: `Jadwal sementara & laporan progres berhasil dikirim ke ${namaPengganti}!`,
-      });
-    }
-
-    if (jenis === 'geser_waktu') {
-      if (!tanggal_pengganti || !jam_mulai_pengganti || !jam_selesai_pengganti) {
-        return res.status(400).json({ status: 'error', message: 'Tanggal dan jam pengganti wajib diisi.' });
-      }
-      if (jam_mulai_pengganti >= jam_selesai_pengganti) {
-        return res.status(400).json({ status: 'error', message: 'Jam selesai harus lebih akhir dari jam mulai.' });
-      }
-
-      const daftarHariIndo = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-      const hariBaru = daftarHariIndo[new Date(tanggal_pengganti + 'T00:00:00').getDay()];
-
-      const bentrok = await cekBentrokJadwal({
-        id_kelas: 0,
-        id_ustadz: Number(jadwalAsal.id_ustadz_aktif),
-        hari: hariBaru,
-        jam_mulai: jam_mulai_pengganti,
-        jam_selesai: jam_selesai_pengganti,
-        exclude_id: Number(id_jadwal),
-      });
-
-      if (bentrok) {
-        return res.status(400).json({
-          status: 'error',
-          message: `Bentrok dengan jadwal ${bentrok.nama_kelas} pada hari ${hariBaru} pukul ${bentrok.jam_mulai} - ${bentrok.jam_selesai}.`,
-        });
-      }
-
-      await db.query(
-        'DELETE FROM jadwal_perubahan WHERE id_jadwal = ? AND tanggal_asal = ?',
-        [Number(id_jadwal), tanggal_asal]
-      );
-
-      await db.query(
-        `INSERT INTO jadwal_perubahan 
-         (id_jadwal, tanggal_asal, jenis, tanggal_pengganti, jam_mulai_pengganti, jam_selesai_pengganti)
-         VALUES (?, ?, 'geser_waktu', ?, ?, ?)`,
-        [
-          Number(id_jadwal),
-          tanggal_asal,
-          tanggal_pengganti,
-          jam_mulai_pengganti,
-          jam_selesai_pengganti,
-        ]
-      );
-
-      return res.json({
-        status: 'success',
-        message: 'Jadwal sementara berhasil digeser! Minggu depan otomatis kembali normal.',
-      });
-    }
-
-    res.status(400).json({ status: 'error', message: 'Jenis perubahan tidak valid.' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.delete('/api/jadwal/sementara/:id_perubahan', async (req, res) => {
-  const { id_perubahan } = req.params;
-  try {
-    const [rows] = await db.query(
-      'SELECT id_jadwal, tanggal_asal FROM jadwal_perubahan WHERE id_perubahan = ?',
-      [Number(id_perubahan)]
-    );
-
-    if (rows.length > 0) {
-      await db.query(
-        'DELETE FROM jadwal_perubahan WHERE id_jadwal = ? AND tanggal_asal = ?',
-        [rows[0].id_jadwal, rows[0].tanggal_asal]
-      );
-    } else {
-      await db.query('DELETE FROM jadwal_perubahan WHERE id_perubahan = ?', [Number(id_perubahan)]);
-    }
-
-    res.json({
-      status: 'success',
-      message: 'Perubahan jadwal sementara berhasil dibatalkan. Jadwal kembali normal.',
-    });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.post('/api/jadwal', async (req, res) => {
-  const { id_kelas, id_ustadz, hari, jam_mulai, jam_selesai, kegiatan } = req.body;
-  try {
-    if (jam_mulai >= jam_selesai) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Jam selesai harus lebih akhir dari jam mulai.',
-      });
-    }
-
-    const bentrok = await cekBentrokJadwal({ id_kelas, id_ustadz, hari, jam_mulai, jam_selesai });
-    if (bentrok) {
-      return res.status(400).json({
-        status: 'error',
-        message: `Jadwal bentrok! Kelas ${bentrok.nama_kelas} (${bentrok.nama_ustadz || 'Ustadz'}) sudah terjadwal hari ${hari} pukul ${bentrok.jam_mulai} - ${bentrok.jam_selesai}.`,
-      });
-    }
-
-    await db.query(
-      'INSERT INTO jadwal (id_kelas, id_ustadz, hari, jam_mulai, jam_selesai, kegiatan) VALUES (?, ?, ?, ?, ?, ?)',
-      [Number(id_kelas), Number(id_ustadz), hari, jam_mulai, jam_selesai, kegiatan || 'Pembelajaran Reguler']
-    );
-
-    await db.query(
-      'UPDATE kelas SET id_ustadz = ? WHERE id_kelas = ? AND id_ustadz IS NULL',
-      [Number(id_ustadz), Number(id_kelas)]
-    );
-
-    res.json({ status: 'success', message: 'Jadwal baru berhasil ditambahkan!' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.put('/api/jadwal/:id_jadwal', async (req, res) => {
-  const { id_jadwal } = req.params;
-  const { id_kelas, id_ustadz, hari, jam_mulai, jam_selesai, kegiatan } = req.body;
-  try {
-    if (jam_mulai >= jam_selesai) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Jam selesai harus lebih akhir dari jam mulai.',
-      });
-    }
-
-    const bentrok = await cekBentrokJadwal({
-      id_kelas,
-      id_ustadz,
-      hari,
-      jam_mulai,
-      jam_selesai,
-      exclude_id: id_jadwal,
-    });
-    if (bentrok) {
-      return res.status(400).json({
-        status: 'error',
-        message: `Gagal menyimpan! Bentrok dengan Kelas ${bentrok.nama_kelas} (${bentrok.nama_ustadz || 'Ustadz'}) di hari ${hari} pukul ${bentrok.jam_mulai} - ${bentrok.jam_selesai}.`,
-      });
-    }
-
-    await db.query(
-      `UPDATE jadwal 
-       SET id_kelas = ?, id_ustadz = ?, hari = ?, jam_mulai = ?, jam_selesai = ?, kegiatan = ? 
-       WHERE id_jadwal = ?`,
-      [Number(id_kelas), Number(id_ustadz), hari, jam_mulai, jam_selesai, kegiatan, Number(id_jadwal)]
-    );
-
-    res.json({ status: 'success', message: 'Perubahan jadwal berhasil disimpan!' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.delete('/api/jadwal/:id_jadwal', async (req, res) => {
-  const { id_jadwal } = req.params;
-  try {
-    await db.query('DELETE FROM absensi WHERE id_jadwal = ?', [Number(id_jadwal)]);
-    await db.query('DELETE FROM kabar WHERE id_jadwal = ?', [Number(id_jadwal)]);
-    await db.query('DELETE FROM jadwal_perubahan WHERE id_jadwal = ?', [Number(id_jadwal)]);
-    await db.query('DELETE FROM jadwal WHERE id_jadwal = ?', [Number(id_jadwal)]);
-    res.json({ status: 'success', message: 'Jadwal berhasil dihapus.' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-// 14. ENDPOINT RPS PERTEMUAN & KABAR WALI
-app.get('/api/rps', async (req, res) => {
-  try {
-    const [rows] = await db.query(`
-      SELECT r.*, k.nama_kelas, u.nama_ustadz
-      FROM rps r
-      LEFT JOIN kelas k ON r.id_kelas = k.id_kelas
-      LEFT JOIN ustadz u ON r.id_ustadz = u.id_ustadz
-      ORDER BY r.pertemuan ASC
-    `);
-    res.json({ status: 'success', data: rows });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.post('/api/rps', async (req, res) => {
-  try {
-    const { pertemuan, nama_kelas, nama_ustadz, tujuan, materi, metode, tanggal } = req.body;
-    if (!pertemuan || !tujuan || !materi) {
-      return res.status(400).json({ status: 'error', message: 'Data RPS belum lengkap' });
-    }
-
-    let idKelasVal = 1;
-    let idUstadzVal = null;
-
-    if (nama_kelas) {
-      const [kRows] = await db.query(
-        'SELECT id_kelas, id_ustadz FROM kelas WHERE LOWER(nama_kelas) = LOWER(?) LIMIT 1',
-        [nama_kelas.trim()]
-      );
-      if (kRows.length > 0) {
-        idKelasVal = kRows[0].id_kelas;
-        idUstadzVal = kRows[0].id_ustadz;
-      }
-    }
-
-    if (!idUstadzVal && nama_ustadz) {
-      const [uRows] = await db.query(
-        'SELECT id_ustadz FROM ustadz WHERE LOWER(nama_ustadz) LIKE LOWER(?) LIMIT 1',
-        [`%${nama_ustadz.trim()}%`]
-      );
-      if (uRows.length > 0) {
-        idUstadzVal = uRows[0].id_ustadz;
-      }
-    }
-
-    const [result] = await db.query(
-      'INSERT INTO rps (id_kelas, id_ustadz, pertemuan, tujuan, materi, metode, tanggal) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [
-        idKelasVal,
-        idUstadzVal,
-        Number(pertemuan),
-        tujuan,
-        materi,
-        metode || 'Tilawati, praktik bergantian',
-        tanggal || formatLocalDate(new Date()),
-      ]
-    );
-    res.json({ status: 'success', id_rps: result.insertId });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.put('/api/rps/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { pertemuan, tujuan, materi, metode, tanggal } = req.body;
-    await db.query(
-      'UPDATE rps SET pertemuan = ?, tujuan = ?, materi = ?, metode = ?, tanggal = ? WHERE id_rps = ?',
-      [pertemuan, tujuan, materi, metode, tanggal || null, id]
-    );
-    res.json({ status: 'success' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.delete('/api/rps/catatan/:pertemuan', async (req, res) => {
-  try {
-    const { pertemuan } = req.params;
-    await db.query(
-      'DELETE FROM kabar WHERE judul LIKE ?',
-      [`%Pertemuan ${pertemuan}%`]
-    );
-    res.json({ status: 'success' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.post('/api/rps/catatan', async (req, res) => {
-  const {
-    id_kelas,
-    id_jadwal,
-    id_ustadz,
-    nama_ustadz,
-    pertemuan,
-    nama_kelas,
-    materi,
-    catatan_umum,
-    id_santri,
-    nama_santri,
-    catatan_santri,
-  } = req.body;
-
-  const todayStr = formatLocalDate(new Date());
-  const idKelasNum = id_kelas ? Number(id_kelas) : null;
-  const idJadwalNum = id_jadwal ? Number(id_jadwal) : null;
-
-  try {
-    const judulKelas = `Laporan Pertemuan ${pertemuan} · ${nama_kelas || 'Kelas'} (${materi || ''})`;
-    const isiKelas = catatan_umum || `Pembelajaran pertemuan ke-${pertemuan} telah selesai dilaksanakan.`;
-
-    let existingUmum = [];
-    if (idJadwalNum) {
-      [existingUmum] = await db.query(
-        "SELECT id_kabar FROM kabar WHERE id_jadwal = ? AND DATE(tanggal_publikasi) = ? AND id_santri IS NULL AND judul LIKE ? LIMIT 1",
-        [idJadwalNum, todayStr, `Laporan Pertemuan ${pertemuan}%`]
-      );
-    } else if (idKelasNum) {
-      [existingUmum] = await db.query(
-        "SELECT id_kabar FROM kabar WHERE id_kelas = ? AND id_jadwal IS NULL AND DATE(tanggal_publikasi) = ? AND id_santri IS NULL AND judul LIKE ? LIMIT 1",
-        [idKelasNum, todayStr, `Laporan Pertemuan ${pertemuan}%`]
-      );
-    } else {
-      [existingUmum] = await db.query(
-        "SELECT id_kabar FROM kabar WHERE id_santri IS NULL AND DATE(tanggal_publikasi) = ? AND judul LIKE ? LIMIT 1",
-        [todayStr, `Laporan Pertemuan ${pertemuan}%`]
-      );
-    }
-
-    let idKabarUtama;
-    if (existingUmum.length > 0) {
-      idKabarUtama = existingUmum[0].id_kabar;
-      await db.query(
-        "UPDATE kabar SET judul = ?, isi = ?, tanggal_publikasi = NOW(), nama_ustadz = ?, id_jadwal = ? WHERE id_kabar = ?",
-        [judulKelas, isiKelas, nama_ustadz || null, idJadwalNum, idKabarUtama]
-      );
-    } else {
-      const [result] = await db.query(
-        "INSERT INTO kabar (judul, isi, tanggal_publikasi, status, id_kelas, id_jadwal, id_santri, nama_ustadz) VALUES (?, ?, NOW(), 'terbit', ?, ?, NULL, ?)",
-        [judulKelas, isiKelas, idKelasNum, idJadwalNum, nama_ustadz || null]
-      );
-      idKabarUtama = result.insertId;
-    }
-
-    const idSantriNum = id_santri ? Number(id_santri) : null;
-    if (idSantriNum) {
-      const [existingKhusus] = idJadwalNum
-        ? await db.query(
-            "SELECT id_kabar FROM kabar WHERE id_santri = ? AND id_jadwal = ? AND DATE(tanggal_publikasi) = ? AND judul LIKE ? LIMIT 1",
-            [idSantriNum, idJadwalNum, todayStr, `Evaluasi Khusus Pertemuan ${pertemuan}%`]
-          )
-        : await db.query(
-            "SELECT id_kabar FROM kabar WHERE id_santri = ? AND id_jadwal IS NULL AND DATE(tanggal_publikasi) = ? AND judul LIKE ? LIMIT 1",
-            [idSantriNum, todayStr, `Evaluasi Khusus Pertemuan ${pertemuan}%`]
-          );
-
-      if (catatan_santri && catatan_santri.trim() !== '') {
-        const judulKhusus = `Evaluasi Khusus Pertemuan ${pertemuan} · ${nama_santri || 'Ananda'}`;
-        if (existingKhusus.length > 0) {
-          await db.query(
-            "UPDATE kabar SET judul = ?, isi = ?, tanggal_publikasi = NOW(), nama_ustadz = ?, id_jadwal = ? WHERE id_kabar = ?",
-            [judulKhusus, catatan_santri.trim(), nama_ustadz || null, idJadwalNum, existingKhusus[0].id_kabar]
-          );
-        } else {
-          await db.query(
-            "INSERT INTO kabar (judul, isi, tanggal_publikasi, status, id_kelas, id_jadwal, id_santri, nama_ustadz) VALUES (?, ?, NOW(), 'terbit', ?, ?, ?, ?)",
-            [
-              judulKhusus,
-              catatan_santri.trim(),
-              idKelasNum,
-              idJadwalNum,
-              idSantriNum,
-              nama_ustadz || null,
-            ]
-          );
-        }
-      } else if (existingKhusus.length > 0) {
-        await db.query("DELETE FROM kabar WHERE id_kabar = ?", [existingKhusus[0].id_kabar]);
-      }
-    }
-
-    res.json({
-      status: 'success',
-      id_kabar: idKabarUtama,
-      message:
-        existingUmum.length > 0
-          ? `Perubahan catatan Pertemuan ${pertemuan} berhasil diperbarui!`
-          : 'Catatan pembelajaran berhasil disimpan dan diterbitkan ke Wali Santri!',
-    });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.get('/api/kabar', async (req, res) => {
-  const { id_wali } = req.query;
-  try {
-    if (!id_wali) {
-      const [rows] = await db.query(
-        "SELECT * FROM kabar WHERE status = 'terbit' ORDER BY tanggal_publikasi DESC, id_kabar DESC"
-      );
-      return res.json({ status: 'success', data: rows });
-    }
-
-    const [santriRows] = await db.query(
-      'SELECT id_santri, id_kelas FROM santri WHERE id_wali = ?',
-      [Number(id_wali)]
-    );
-
-    const santriIds = santriRows.map((s) => Number(s.id_santri)).filter(Boolean);
-    const kelasIds = santriRows.map((s) => Number(s.id_kelas)).filter(Boolean);
-
-    let sql = "SELECT * FROM kabar WHERE status = 'terbit' AND (";
-    const conditions = ['(id_kelas IS NULL AND id_santri IS NULL)'];
-    const params = [];
-
-    if (kelasIds.length > 0) {
-      conditions.push('(id_kelas IN (?) AND id_santri IS NULL)');
-      params.push(kelasIds);
-    }
-    if (santriIds.length > 0) {
-      conditions.push('(id_santri IN (?))');
-      params.push(santriIds);
-    }
-
-    sql += conditions.join(' OR ') + ') ORDER BY tanggal_publikasi DESC, id_kabar DESC';
-
-    const [rows] = await db.query(sql, params);
-    res.json({ status: 'success', data: rows });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-// 15. ENDPOINT UBAH KATA SANDI (SEMUA ROLE: ADMIN, USTADZ, WALI) & RESET ADMIN
-app.put('/api/users/password', async (req, res) => {
-  const { role, id, id_user, username, password_lama, password_baru } = req.body;
-  try {
-    if (!password_baru || password_baru.length < 4) {
-      return res.status(400).json({ status: 'error', message: 'Kata sandi baru minimal 4 karakter.' });
-    }
-
-    const targetRole = role || 'admin';
-    const targetId = id || id_user;
-
-    if (targetRole === 'ustadz') {
-      const [rows] = await db.query('SELECT * FROM ustadz WHERE id_ustadz = ?', [targetId]);
-      if (rows.length === 0) {
-        return res.status(404).json({ status: 'error', message: 'Akun ustadz tidak ditemukan.' });
-      }
-      if (password_lama && rows[0].password !== password_lama) {
-        return res.status(401).json({ status: 'error', message: 'Kata sandi lama tidak sesuai.' });
-      }
-      await db.query('UPDATE ustadz SET password = ? WHERE id_ustadz = ?', [password_baru, targetId]);
-      return res.json({ status: 'success', message: 'Kata sandi Ustadz berhasil diperbarui!' });
-    }
-
-    if (targetRole === 'wali') {
-      const [rows] = await db.query('SELECT * FROM wali_murid WHERE id_wali = ?', [targetId]);
-      if (rows.length === 0) {
-        return res.status(404).json({ status: 'error', message: 'Akun wali santri tidak ditemukan.' });
-      }
-      if (password_lama && rows[0].password !== password_lama) {
-        return res.status(401).json({ status: 'error', message: 'Kata sandi lama tidak sesuai.' });
-      }
-      await db.query('UPDATE wali_murid SET password = ? WHERE id_wali = ?', [password_baru, targetId]);
-      return res.json({ status: 'success', message: 'Kata sandi Wali Santri berhasil diperbarui!' });
-    }
-
-    let rows = [];
-    if (targetId) {
-      [rows] = await db.query('SELECT * FROM users WHERE id_user = ?', [targetId]);
-    }
-    if (rows.length === 0 && username) {
-      [rows] = await db.query('SELECT * FROM users WHERE username = ?', [username]);
-    }
-
-    if (rows.length === 0) {
-      return res.status(404).json({ status: 'error', message: 'Akun pengguna tidak ditemukan.' });
-    }
-
-    const isMatch =
-      !password_lama ||
-      rows[0].password === password_lama ||
-      (await bcrypt.compare(password_lama, rows[0].password));
-
-    if (!isMatch) {
-      return res.status(401).json({ status: 'error', message: 'Kata sandi lama tidak sesuai.' });
-    }
-
-    await db.query('UPDATE users SET password = ? WHERE id_user = ?', [password_baru, rows[0].id_user]);
-    res.json({ status: 'success', message: 'Kata sandi berhasil diperbarui di database!' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.put('/api/admin/reset-password', async (req, res) => {
-  const { role, id } = req.body;
-  const defaultPass = '123456';
-  try {
-    if (role === 'ustadz') {
-      await db.query('UPDATE ustadz SET password = ? WHERE id_ustadz = ?', [defaultPass, Number(id)]);
-      return res.json({ status: 'success', message: `Kata sandi Ustadz direset ke "${defaultPass}".` });
-    }
-    if (role === 'wali') {
-      await db.query('UPDATE wali_murid SET password = ? WHERE id_wali = ?', [defaultPass, Number(id)]);
-      return res.json({ status: 'success', message: `Kata sandi Wali Santri direset ke "${defaultPass}".` });
-    }
-    res.status(400).json({ status: 'error', message: 'Peran akun tidak valid.' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.get('/api/wali', async (req, res) => {
-  try {
-    const [rows] = await db.query(`
-      SELECT w.id_wali, w.nama_wali, w.no_hp, w.email,
-             GROUP_CONCAT(s.nama_santri SEPARATOR ', ') AS nama_anak
-      FROM wali_murid w
-      LEFT JOIN santri s ON w.id_wali = s.id_wali
-      GROUP BY w.id_wali, w.nama_wali, w.no_hp, w.email
-      ORDER BY w.nama_wali ASC
-    `);
-    res.json({ status: 'success', data: rows });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-// 16. ENDPOINT DATA USTADZ
-app.get('/api/ustadz', async (req, res) => {
-  try {
-    const [rows] = await db.query('SELECT * FROM ustadz');
-    res.json({ status: 'success', data: rows });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-// 17. ENDPOINT PROFIL PUBLIK LEMBAGA (GET & PUT)
-app.get('/api/profil', async (req, res) => {
-  try {
-    const [rows] = await db.query('SELECT * FROM profil_lembaga WHERE id = 1 LIMIT 1');
-    if (rows.length === 0) {
-      return res.json({ status: 'success', data: null });
-    }
-    const row = rows[0];
-    let parsedMisi = [];
-    let parsedStruktur = [];
-    try {
-      parsedMisi = typeof row.misi === 'string' ? JSON.parse(row.misi) : row.misi;
-    } catch (_) {
-      parsedMisi = [];
-    }
-    try {
-      parsedStruktur = typeof row.struktur === 'string' ? JSON.parse(row.struktur) : row.struktur;
-    } catch (_) {
-      parsedStruktur = [];
-    }
-
-    res.json({
-      status: 'success',
-      data: {
-        nama_lembaga: row.nama_lembaga,
-        sub_lokasi: row.sub_lokasi,
-        deskripsi_profil: row.deskripsi_profil,
-        visi: row.visi,
-        misi: parsedMisi,
-        struktur: parsedStruktur,
-        filosofi_logo: row.filosofi_logo,
-        logo_url: row.logo_url || '',
-      },
-    });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-app.put('/api/profil', async (req, res) => {
-  const {
-    nama_lembaga,
-    sub_lokasi,
-    deskripsi_profil,
-    visi,
-    misi,
-    struktur,
-    filosofi_logo,
-    logo_url,
-  } = req.body;
-
-  try {
-    const misiJson = JSON.stringify(misi || []);
-    const strukturJson = JSON.stringify(struktur || []);
-
-    await db.query(
-      `INSERT INTO profil_lembaga
-        (id, nama_lembaga, sub_lokasi, deskripsi_profil, visi, misi, struktur, filosofi_logo, logo_url)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-        nama_lembaga = VALUES(nama_lembaga),
-        sub_lokasi = VALUES(sub_lokasi),
-        deskripsi_profil = VALUES(deskripsi_profil),
-        visi = VALUES(visi),
-        misi = VALUES(misi),
-        struktur = VALUES(struktur),
-        filosofi_logo = VALUES(filosofi_logo),
-        logo_url = VALUES(logo_url)`,
-      [
-        nama_lembaga,
-        sub_lokasi,
-        deskripsi_profil,
-        visi,
-        misiJson,
-        strukturJson,
-        filosofi_logo,
-        logo_url || null,
-      ]
-    );
-
-    res.json({ status: 'success', message: 'Profil publik berhasil disimpan ke database!' });
-  } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
-  }
-});
-
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`Server backend berjalan di port ${PORT}`);
-});
+const PORT = Number(process.env.PORT || 3000);
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Server berjalan di http://localhost:${PORT}`);
+  });
+}
+
+export default app;
